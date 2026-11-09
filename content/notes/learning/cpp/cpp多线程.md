@@ -1334,6 +1334,7 @@ std::atomic<int> counter{0};
 ### （2）什么是 C++ 内存模型
 
 你写的 C++ 代码执行顺序，不一定等于 CPU 最终执行指令的顺序。
+**C++ 内存模型的作用，就是规定多线程访问共享内存时，哪些行为允许发生，哪些行为不允许发生，以及开发者如何建立同步关系。**
 
 ==happens-before==
 **先行发生关系。** 它不是简单的物理时间先后关系。
@@ -1447,3 +1448,145 @@ CAS 可以将比较和修改合并为一个原子操作。
 |常见用途|CAS 循环|不希望虚假失败的场景|
 `compare_exchange_weak` 允许出现**虚假失败**：
 > 即使当前值确实等于 `expected`，也可能不修改并返回 `false`。
+
+
+## 10、栅栏
+### 1、Barrier：让一组线程在指定的同步点汇合。
+- `mutex` 解决：**多个线程不能同时进入某个临界区。**
+- `atomic` 解决：**某个操作需要不可分割地完成。**
+- `barrier` 解决：**多个线程必须全部完成当前阶段，才能进入下一阶段。**
+
+ **Barrier 保证没有线程能够在其他参与线程尚未完成当前阶段时，提前通过这一轮同步点。**
+### 2、C++20 的 std::barrier 怎么使用？
+
+最基本的使用方法：
+```cpp
+std::barrier sync_point(3);
+```
+
+这里的 `3` 表示每一轮栅栏需要三个到达事件；在常规用法中，就是三个参与线程各到达一次。
+线程到达同步点时，调用：
+
+```cpp
+sync_point.arrive_and_wait();
+```
+
+它会完成两件事：
+1. 将当前轮次的到达计数减一。
+2. 等待这一轮所有参与者到达、阶段完成后才返回。
+
+最后一个到达的线程通常不需要等待其他线程，因为这一轮的到达条件已经满足。标准还规定了阶段完成步骤和相关同步语义。
+
+最简单的完整程序
+```cpp
+#include <barrier>
+#include <iostream>
+#include <thread>
+
+int main() {
+    std::barrier sync_point(3);
+
+    auto work = [&](int id) {
+        std::cout << "线程 " << id
+                  << " 完成第一阶段\n";
+
+        sync_point.arrive_and_wait();
+
+        std::cout << "线程 " << id
+                  << " 开始第二阶段\n";
+    };
+
+    std::thread t1(work, 1);
+    std::thread t2(work, 2);
+    std::thread t3(work, 3);
+
+    t1.join();
+    t2.join();
+    t3.join();
+}
+```
+
+可能输出：
+
+```
+线程 1 完成第一阶段
+线程 3 完成第一阶段
+线程 2 完成第一阶段
+线程 2 开始第二阶段
+线程 1 开始第二阶段
+线程 3 开始第二阶段
+```
+你需要注意两件事。
+**第一：三个线程完成第一阶段的输出顺序不确定。**
+线程调度由操作系统决定。
+**第二：三个线程都必须到达 barrier，才可能开始第二阶段。**
+但 barrier 不保证第二阶段中哪个线程先执行。
+
+### 3、内存栅栏（memory fence）
+
+#### 它和 `std::barrier` 不是同一个东西。
+`std::barrier` 是线程协调工具，要求一定数量的参与者在阶段边界汇合。
+`std::atomic_thread_fence` 是内存顺序工具，约束内存操作的排序与同步关系；它不会等待其他线程到达。
+
+==用生活中的例子理解==
+`std::barrier` 就像团队开会。三个员工必须全部完成当前任务，才能一起进入下一阶段。
+
+`std::atomic_thread_fence` 更像是规定发布资料和阅读资料的顺序。
+员工 A 必须先准备数据，再发出通知；员工 B 必须先确认通知，再读取数据。
+内存栅栏不会让 A 停下来等 B，也不会让 B 自动等待 A。
+它只提供内存操作的顺序与同步规则。要实现线程间的同步，还必须与适当的原子操作配合。
+
+#### Release Fence
+
+```
+std::atomic_thread_fence(
+    std::memory_order_release); // 2
+```
+这是 Release Fence（释放栅栏）。
+可以将它理解为一道发布边界：
+> 我在栅栏前已经准备好的数据，需要通过栅栏后满足条件的原子发布操作，传递给正确接收通知的线程。
+
+#### Acquire Fence
+```
+std::atomic_thread_fence(
+    std::memory_order_acquire); // 5
+```
+这是 Acquire Fence（获取栅栏）。
+可以理解成：
+> 我已经观察到了发布通知。现在通过获取栅栏，建立接收边界，使后续读取能够获得相应发布操作之前的数据。
+
+```cpp
+std::atomic<bool> x{false};
+std::atomic<bool> y{false};
+std::atomic<int> z{0};
+
+// 线程 A：发布数据
+void write_x_then_y_fence()
+{
+    x.store(true, std::memory_order_relaxed);   // 1
+
+    std::atomic_thread_fence(
+        std::memory_order_release);             // 2
+
+    y.store(true, std::memory_order_relaxed);   // 3
+}
+
+// 线程 B：接收数据
+void read_y_then_x_fence()
+{
+    while (!y.load(std::memory_order_relaxed)) { // 4
+    }
+
+    std::atomic_thread_fence(
+        std::memory_order_acquire);              // 5
+
+    if (x.load(std::memory_order_relaxed)) {      // 6
+        ++z;
+    }
+}
+```
+![[Pasted image 20261106090528.png]]
+
+第一条：③ 和 ④ 是 reads-from，④ 读取到了③写入的值，即一次读取获得了某次写入的值。
+第二条：② 和 ⑤ 是 synchronizes-with
+第三条：① happens-before ⑥。
