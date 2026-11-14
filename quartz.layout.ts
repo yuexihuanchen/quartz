@@ -1,5 +1,6 @@
-import { PageLayout, SharedLayout } from "./quartz/cfg"
+import { FullPageLayout, PageLayout, SharedLayout } from "./quartz/cfg"
 import * as Component from "./quartz/components"
+import { HomeFeed, HomeNav } from "./quartz/components/Home"
 
 // components shared across all pages
 export const sharedPageComponents: SharedLayout = {
@@ -12,6 +13,15 @@ export const sharedPageComponents: SharedLayout = {
       "Discord Community": "https://discord.gg/cRFFHYye7t",
     },
   }),
+}
+
+export const homePageLayout: FullPageLayout = {
+  ...sharedPageComponents,
+  header: [HomeNav],
+  beforeBody: [Component.ArticleTitle()],
+  pageBody: HomeFeed,
+  left: [],
+  right: [Component.Graph()],
 }
 
 // components for pages that display a single page (e.g. a single note)

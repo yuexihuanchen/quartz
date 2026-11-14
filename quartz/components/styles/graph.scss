@@ -1,73 +1,181 @@
-@use "../../styles/variables.scss" as *;
-
 .graph {
-  & > h3 {
-    font-size: 1rem;
+  min-width: 0;
+
+  .graph-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    margin-bottom: 0.75rem;
+  }
+
+  h2 {
     margin: 0;
+    font-size: 1.125rem;
   }
 
-  & > .graph-outer {
-    border-radius: 5px;
+  button {
+    cursor: pointer;
     border: 1px solid var(--lightgray);
-    box-sizing: border-box;
-    height: 250px;
-    margin: 0.5em 0;
-    position: relative;
-    overflow: hidden;
+    border-radius: 3px;
+    padding: 0.28rem 0.55rem;
+    font: inherit;
+    font-size: 0.875rem;
+    color: var(--dark);
+    background: var(--light);
 
-    & > .global-graph-icon {
-      cursor: pointer;
-      background: none;
-      border: none;
-      color: var(--dark);
-      opacity: 0.5;
-      width: 24px;
-      height: 24px;
-      position: absolute;
-      padding: 0.2rem;
-      margin: 0.3rem;
-      top: 0;
-      right: 0;
-      border-radius: 4px;
-      background-color: transparent;
-      transition: background-color 0.5s ease;
-      cursor: pointer;
-      &:hover {
-        background-color: var(--lightgray);
+    &:hover {
+      border-color: var(--secondary);
+      color: var(--secondary);
+    }
+  }
+
+  .graph-outer {
+    border: 1px solid var(--lightgray);
+    border-radius: 4px;
+  }
+
+  .graph-container,
+  .global-graph-container {
+    position: relative;
+    min-width: 0;
+  }
+
+  .graph-plot {
+    display: block;
+    width: 100%;
+    height: 275px;
+  }
+
+  .graph-controls {
+    display: flex;
+    gap: 0.25rem;
+    position: absolute;
+    bottom: 0.42rem;
+    right: 0.42rem;
+  }
+
+  .graph-edge {
+    stroke: var(--gray);
+    stroke-width: 1.2;
+  }
+
+  .graph-edge-category {
+    stroke: var(--secondary);
+    stroke-opacity: 0.55;
+    stroke-dasharray: 3 3;
+  }
+
+  .graph-edge-link {
+    stroke: var(--darkgray);
+  }
+
+  .graph-node {
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      .graph-dot {
+        stroke: var(--dark);
+        stroke-width: 2;
+      }
+
+      .graph-label {
+        opacity: 1;
       }
     }
   }
 
-  & > .global-graph-outer {
-    position: fixed;
-    z-index: 9999;
-    left: 0;
-    top: 0;
-    width: 100vw;
-    height: 100%;
-    backdrop-filter: blur(4px);
-    display: none;
-    overflow: hidden;
+  .graph-hit-area {
+    fill: transparent;
+  }
 
-    &.active {
-      display: inline-block;
+  .graph-dot {
+    fill: var(--tertiary);
+    stroke: var(--secondary);
+    stroke-width: 1;
+  }
+
+  .graph-category .graph-dot,
+  .graph-current .graph-dot {
+    fill: var(--secondary);
+  }
+
+  .graph-label {
+    pointer-events: none;
+    fill: var(--dark);
+    stroke: var(--light);
+    stroke-width: 3px;
+    paint-order: stroke;
+    font: 600 13px var(--bodyFont);
+    opacity: 0;
+  }
+
+  .graph-label-visible {
+    opacity: 1;
+  }
+
+  .graph-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem 0.85rem;
+    margin: 0.55rem 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: 0.84rem;
+
+    li {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
     }
 
-    & > .global-graph-container {
-      border: 1px solid var(--lightgray);
-      background-color: var(--light);
-      border-radius: 5px;
-      box-sizing: border-box;
-      position: fixed;
-      top: 50%;
-      left: 50%;
-      transform: translate(-50%, -50%);
-      height: 80vh;
-      width: 80vw;
+    span {
+      width: 1rem;
+      border-top: 1px solid var(--darkgray);
+    }
 
-      @media all and not ($desktop) {
-        width: 90%;
-      }
+    .graph-legend-category {
+      border-top: 1px dashed var(--secondary);
+    }
+  }
+
+  .graph-status,
+  .graph-fallback {
+    margin: 0;
+    padding: 0 0.65rem 0.45rem;
+    font-size: 0.875rem;
+  }
+
+  .graph-status:empty {
+    display: none;
+  }
+
+  .graph-status:first-child,
+  .graph-container:empty + .graph-status {
+    padding-top: 0.6rem;
+  }
+
+  a.graph-fallback:not([hidden]) {
+    display: block;
+  }
+
+  .global-graph-dialog {
+    box-sizing: border-box;
+    width: min(58rem, 94vw);
+    max-height: 92dvh;
+    border: 1px solid var(--gray);
+    border-radius: 5px;
+    padding: clamp(0.75rem, 2vw, 1.4rem);
+    color: var(--darkgray);
+    background: var(--light);
+
+    &::backdrop {
+      background: rgba(0, 0, 0, 0.5);
+    }
+
+    .graph-plot {
+      height: min(66dvh, 34rem);
     }
   }
 }

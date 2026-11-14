@@ -1,649 +1,343 @@
-import type { ContentDetails } from "../../plugins/emitters/contentIndex"
 import {
-  SimulationNodeDatum,
-  SimulationLinkDatum,
-  Simulation,
-  forceSimulation,
-  forceManyBody,
-  forceCenter,
-  forceLink,
-  forceCollide,
-  forceRadial,
-  zoomIdentity,
-  select,
   drag,
+  forceCollide,
+  forceLink,
+  forceManyBody,
+  forceSimulation,
+  forceX,
+  forceY,
+  select,
   zoom,
+  zoomIdentity,
 } from "d3"
-import { Text, Graphics, Application, Container, Circle } from "pixi.js"
-import { Group as TweenGroup, Tween as Tweened } from "@tweenjs/tween.js"
-import { registerEscapeHandler, removeAllChildren } from "./util"
-import { FullSlug, SimpleSlug, getFullSlug, resolveRelative, simplifySlug } from "../../util/path"
-import { D3Config } from "../Graph"
+import type { SimulationLinkDatum, SimulationNodeDatum } from "d3"
+import type { ContentDetails } from "../../plugins/emitters/contentIndex"
+import { isPublicNote, noteSection, sectionHref } from "../../util/noteSections"
+import { FullSlug, resolveRelative, simplifySlug } from "../../util/path"
 
-type GraphicsInfo = {
-  color: string
-  gfx: Graphics
-  alpha: number
-  active: boolean
+interface GraphNode extends SimulationNodeDatum {
+  id: string
+  title: string
+  href: string
+  section?: string
+  category?: boolean
+  current?: boolean
 }
 
-type NodeData = {
-  id: SimpleSlug
-  text: string
-  tags: string[]
-} & SimulationNodeDatum
+type EdgeKind = "category" | "link"
 
-type SimpleLinkData = {
-  source: SimpleSlug
-  target: SimpleSlug
+interface GraphLink extends SimulationLinkDatum<GraphNode> {
+  source: GraphNode
+  target: GraphNode
+  kind: EdgeKind
 }
 
-type LinkData = {
-  source: NodeData
-  target: NodeData
-} & SimulationLinkDatum<NodeData>
-
-type LinkRenderData = GraphicsInfo & {
-  simulationData: LinkData
-}
-
-type NodeRenderData = GraphicsInfo & {
-  simulationData: NodeData
-  label: Text
-}
-
-const localStorageKey = "graph-visited"
-function getVisited(): Set<SimpleSlug> {
-  return new Set(JSON.parse(localStorage.getItem(localStorageKey) ?? "[]"))
-}
-
-function addToVisited(slug: SimpleSlug) {
-  const visited = getVisited()
-  visited.add(slug)
-  localStorage.setItem(localStorageKey, JSON.stringify([...visited]))
-}
-
-type TweenNode = {
-  update: (time: number) => void
-  stop: () => void
-}
-
-async function renderGraph(graph: HTMLElement, fullSlug: FullSlug) {
-  const slug = simplifySlug(fullSlug)
-  const visited = getVisited()
-  removeAllChildren(graph)
-
-  let {
-    drag: enableDrag,
-    zoom: enableZoom,
-    depth,
-    scale,
-    repelForce,
-    centerForce,
-    linkDistance,
-    fontSize,
-    opacityScale,
-    removeTags,
-    showTags,
-    focusOnHover,
-    enableRadial,
-  } = JSON.parse(graph.dataset["cfg"]!) as D3Config
-
-  const data: Map<SimpleSlug, ContentDetails> = new Map(
-    Object.entries<ContentDetails>(await fetchData).map(([k, v]) => [
-      simplifySlug(k as FullSlug),
-      v,
-    ]),
-  )
-  const links: SimpleLinkData[] = []
-  const tags: SimpleSlug[] = []
-  const validLinks = new Set(data.keys())
-
-  const tweens = new Map<string, TweenNode>()
-  for (const [source, details] of data.entries()) {
-    const outgoing = details.links ?? []
-
-    for (const dest of outgoing) {
-      if (validLinks.has(dest)) {
-        links.push({ source: source, target: dest })
-      }
-    }
-
-    if (showTags) {
-      const localTags = details.tags
-        .filter((tag) => !removeTags.includes(tag))
-        .map((tag) => simplifySlug(("tags/" + tag) as FullSlug))
-
-      tags.push(...localTags.filter((tag) => !tags.includes(tag)))
-
-      for (const tag of localTags) {
-        links.push({ source: source, target: tag })
-      }
-    }
-  }
-
-  const neighbourhood = new Set<SimpleSlug>()
-  const wl: (SimpleSlug | "__SENTINEL")[] = [slug, "__SENTINEL"]
-  if (depth >= 0) {
-    while (depth >= 0 && wl.length > 0) {
-      // compute neighbours
-      const cur = wl.shift()!
-      if (cur === "__SENTINEL") {
-        depth--
-        wl.push("__SENTINEL")
-      } else {
-        neighbourhood.add(cur)
-        const outgoing = links.filter((l) => l.source === cur)
-        const incoming = links.filter((l) => l.target === cur)
-        wl.push(...outgoing.map((l) => l.target), ...incoming.map((l) => l.source))
-      }
-    }
-  } else {
-    validLinks.forEach((id) => neighbourhood.add(id))
-    if (showTags) tags.forEach((tag) => neighbourhood.add(tag))
-  }
-
-  const nodes = [...neighbourhood].map((url) => {
-    const text = url.startsWith("tags/") ? "#" + url.substring(5) : (data.get(url)?.title ?? url)
-    return {
-      id: url,
-      text,
-      tags: data.get(url)?.tags ?? [],
-    }
-  })
-  const graphData: { nodes: NodeData[]; links: LinkData[] } = {
-    nodes,
-    links: links
-      .filter((l) => neighbourhood.has(l.source) && neighbourhood.has(l.target))
-      .map((l) => ({
-        source: nodes.find((n) => n.id === l.source)!,
-        target: nodes.find((n) => n.id === l.target)!,
-      })),
-  }
-
-  const width = graph.offsetWidth
-  const height = Math.max(graph.offsetHeight, 250)
-
-  // we virtualize the simulation and use pixi to actually render it
-  const simulation: Simulation<NodeData, LinkData> = forceSimulation<NodeData>(graphData.nodes)
-    .force("charge", forceManyBody().strength(-100 * repelForce))
-    .force("center", forceCenter().strength(centerForce))
-    .force("link", forceLink(graphData.links).distance(linkDistance))
-    .force("collide", forceCollide<NodeData>((n) => nodeRadius(n)).iterations(3))
-
-  const radius = (Math.min(width, height) / 2) * 0.8
-  if (enableRadial) simulation.force("radial", forceRadial(radius).strength(0.2))
-
-  // precompute style prop strings as pixi doesn't support css variables
-  const cssVars = [
-    "--secondary",
-    "--tertiary",
-    "--gray",
-    "--light",
-    "--lightgray",
-    "--dark",
-    "--darkgray",
-    "--bodyFont",
-  ] as const
-  const computedStyleMap = cssVars.reduce(
-    (acc, key) => {
-      acc[key] = getComputedStyle(document.documentElement).getPropertyValue(key)
-      return acc
-    },
-    {} as Record<(typeof cssVars)[number], string>,
-  )
-
-  // calculate color
-  const color = (d: NodeData) => {
-    const isCurrent = d.id === slug
-    if (isCurrent) {
-      return computedStyleMap["--secondary"]
-    } else if (visited.has(d.id) || d.id.startsWith("tags/")) {
-      return computedStyleMap["--tertiary"]
-    } else {
-      return computedStyleMap["--gray"]
-    }
-  }
-
-  function nodeRadius(d: NodeData) {
-    const numLinks = graphData.links.filter(
-      (l) => l.source.id === d.id || l.target.id === d.id,
-    ).length
-    return 2 + Math.sqrt(numLinks)
-  }
-
-  let hoveredNodeId: string | null = null
-  let hoveredNeighbours: Set<string> = new Set()
-  const linkRenderData: LinkRenderData[] = []
-  const nodeRenderData: NodeRenderData[] = []
-  function updateHoverInfo(newHoveredId: string | null) {
-    hoveredNodeId = newHoveredId
-
-    if (newHoveredId === null) {
-      hoveredNeighbours = new Set()
-      for (const n of nodeRenderData) {
-        n.active = false
-      }
-
-      for (const l of linkRenderData) {
-        l.active = false
-      }
-    } else {
-      hoveredNeighbours = new Set()
-      for (const l of linkRenderData) {
-        const linkData = l.simulationData
-        if (linkData.source.id === newHoveredId || linkData.target.id === newHoveredId) {
-          hoveredNeighbours.add(linkData.source.id)
-          hoveredNeighbours.add(linkData.target.id)
-        }
-
-        l.active = linkData.source.id === newHoveredId || linkData.target.id === newHoveredId
-      }
-
-      for (const n of nodeRenderData) {
-        n.active = hoveredNeighbours.has(n.simulationData.id)
-      }
-    }
-  }
-
-  let dragStartTime = 0
-  let dragging = false
-
-  function renderLinks() {
-    tweens.get("link")?.stop()
-    const tweenGroup = new TweenGroup()
-
-    for (const l of linkRenderData) {
-      let alpha = 1
-
-      // if we are hovering over a node, we want to highlight the immediate neighbours
-      // with full alpha and the rest with default alpha
-      if (hoveredNodeId) {
-        alpha = l.active ? 1 : 0.2
-      }
-
-      l.color = l.active ? computedStyleMap["--gray"] : computedStyleMap["--lightgray"]
-      tweenGroup.add(new Tweened<LinkRenderData>(l).to({ alpha }, 200))
-    }
-
-    tweenGroup.getAll().forEach((tw) => tw.start())
-    tweens.set("link", {
-      update: tweenGroup.update.bind(tweenGroup),
-      stop() {
-        tweenGroup.getAll().forEach((tw) => tw.stop())
-      },
+function graphData(index: Record<string, ContentDetails>, current: FullSlug, overview: boolean) {
+  const notes = new Map<string, GraphNode>()
+  const categories = new Map<string, GraphNode>()
+  for (const [key, page] of Object.entries(index)) {
+    const slug = key as FullSlug
+    if (!isPublicNote(slug)) continue
+    const id = simplifySlug(slug)
+    const section = noteSection(slug)
+    notes.set(id, {
+      id,
+      title: page.title,
+      href: resolveRelative(current, slug),
+      section: section.path,
+      current: current === slug,
     })
-  }
-
-  function renderLabels() {
-    tweens.get("label")?.stop()
-    const tweenGroup = new TweenGroup()
-
-    const defaultScale = 1 / scale
-    const activeScale = defaultScale * 1.1
-    for (const n of nodeRenderData) {
-      const nodeId = n.simulationData.id
-
-      if (hoveredNodeId === nodeId) {
-        tweenGroup.add(
-          new Tweened<Text>(n.label).to(
-            {
-              alpha: 1,
-              scale: { x: activeScale, y: activeScale },
-            },
-            100,
-          ),
-        )
-      } else {
-        tweenGroup.add(
-          new Tweened<Text>(n.label).to(
-            {
-              alpha: n.label.alpha,
-              scale: { x: defaultScale, y: defaultScale },
-            },
-            100,
-          ),
-        )
-      }
-    }
-
-    tweenGroup.getAll().forEach((tw) => tw.start())
-    tweens.set("label", {
-      update: tweenGroup.update.bind(tweenGroup),
-      stop() {
-        tweenGroup.getAll().forEach((tw) => tw.stop())
-      },
-    })
-  }
-
-  function renderNodes() {
-    tweens.get("hover")?.stop()
-
-    const tweenGroup = new TweenGroup()
-    for (const n of nodeRenderData) {
-      let alpha = 1
-
-      // if we are hovering over a node, we want to highlight the immediate neighbours
-      if (hoveredNodeId !== null && focusOnHover) {
-        alpha = n.active ? 1 : 0.2
-      }
-
-      tweenGroup.add(new Tweened<Graphics>(n.gfx, tweenGroup).to({ alpha }, 200))
-    }
-
-    tweenGroup.getAll().forEach((tw) => tw.start())
-    tweens.set("hover", {
-      update: tweenGroup.update.bind(tweenGroup),
-      stop() {
-        tweenGroup.getAll().forEach((tw) => tw.stop())
-      },
-    })
-  }
-
-  function renderPixiFromD3() {
-    renderNodes()
-    renderLinks()
-    renderLabels()
-  }
-
-  tweens.forEach((tween) => tween.stop())
-  tweens.clear()
-
-  const app = new Application()
-  await app.init({
-    width,
-    height,
-    antialias: true,
-    autoStart: false,
-    autoDensity: true,
-    backgroundAlpha: 0,
-    preference: "webgpu",
-    resolution: window.devicePixelRatio,
-    eventMode: "static",
-  })
-  graph.appendChild(app.canvas)
-
-  const stage = app.stage
-  stage.interactive = false
-
-  const labelsContainer = new Container<Text>({ zIndex: 3, isRenderGroup: true })
-  const nodesContainer = new Container<Graphics>({ zIndex: 2, isRenderGroup: true })
-  const linkContainer = new Container<Graphics>({ zIndex: 1, isRenderGroup: true })
-  stage.addChild(nodesContainer, labelsContainer, linkContainer)
-
-  for (const n of graphData.nodes) {
-    const nodeId = n.id
-
-    const label = new Text({
-      interactive: false,
-      eventMode: "none",
-      text: n.text,
-      alpha: 0,
-      anchor: { x: 0.5, y: 1.2 },
-      style: {
-        fontSize: fontSize * 15,
-        fill: computedStyleMap["--dark"],
-        fontFamily: computedStyleMap["--bodyFont"],
-      },
-      resolution: window.devicePixelRatio * 4,
-    })
-    label.scale.set(1 / scale)
-
-    let oldLabelOpacity = 0
-    const isTagNode = nodeId.startsWith("tags/")
-    const gfx = new Graphics({
-      interactive: true,
-      label: nodeId,
-      eventMode: "static",
-      hitArea: new Circle(0, 0, nodeRadius(n)),
-      cursor: "pointer",
-    })
-      .circle(0, 0, nodeRadius(n))
-      .fill({ color: isTagNode ? computedStyleMap["--light"] : color(n) })
-      .on("pointerover", (e) => {
-        updateHoverInfo(e.target.label)
-        oldLabelOpacity = label.alpha
-        if (!dragging) {
-          renderPixiFromD3()
-        }
-      })
-      .on("pointerleave", () => {
-        updateHoverInfo(null)
-        label.alpha = oldLabelOpacity
-        if (!dragging) {
-          renderPixiFromD3()
-        }
-      })
-
-    if (isTagNode) {
-      gfx.stroke({ width: 2, color: computedStyleMap["--tertiary"] })
-    }
-
-    nodesContainer.addChild(gfx)
-    labelsContainer.addChild(label)
-
-    const nodeRenderDatum: NodeRenderData = {
-      simulationData: n,
-      gfx,
-      label,
-      color: color(n),
-      alpha: 1,
-      active: false,
-    }
-
-    nodeRenderData.push(nodeRenderDatum)
-  }
-
-  for (const l of graphData.links) {
-    const gfx = new Graphics({ interactive: false, eventMode: "none" })
-    linkContainer.addChild(gfx)
-
-    const linkRenderDatum: LinkRenderData = {
-      simulationData: l,
-      gfx,
-      color: computedStyleMap["--lightgray"],
-      alpha: 1,
-      active: false,
-    }
-
-    linkRenderData.push(linkRenderDatum)
-  }
-
-  let currentTransform = zoomIdentity
-  if (enableDrag) {
-    select<HTMLCanvasElement, NodeData | undefined>(app.canvas).call(
-      drag<HTMLCanvasElement, NodeData | undefined>()
-        .container(() => app.canvas)
-        .subject(() => graphData.nodes.find((n) => n.id === hoveredNodeId))
-        .on("start", function dragstarted(event) {
-          if (!event.active) simulation.alphaTarget(1).restart()
-          event.subject.fx = event.subject.x
-          event.subject.fy = event.subject.y
-          event.subject.__initialDragPos = {
-            x: event.subject.x,
-            y: event.subject.y,
-            fx: event.subject.fx,
-            fy: event.subject.fy,
-          }
-          dragStartTime = Date.now()
-          dragging = true
-        })
-        .on("drag", function dragged(event) {
-          const initPos = event.subject.__initialDragPos
-          event.subject.fx = initPos.x + (event.x - initPos.x) / currentTransform.k
-          event.subject.fy = initPos.y + (event.y - initPos.y) / currentTransform.k
-        })
-        .on("end", function dragended(event) {
-          if (!event.active) simulation.alphaTarget(0)
-          event.subject.fx = null
-          event.subject.fy = null
-          dragging = false
-
-          // if the time between mousedown and mouseup is short, we consider it a click
-          if (Date.now() - dragStartTime < 500) {
-            const node = graphData.nodes.find((n) => n.id === event.subject.id) as NodeData
-            const targ = resolveRelative(fullSlug, node.id)
-            window.spaNavigate(new URL(targ, window.location.toString()))
-          }
-        }),
-    )
-  } else {
-    for (const node of nodeRenderData) {
-      node.gfx.on("click", () => {
-        const targ = resolveRelative(fullSlug, node.simulationData.id)
-        window.spaNavigate(new URL(targ, window.location.toString()))
+    if (overview && !categories.has(section.path)) {
+      categories.set(section.path, {
+        id: `category:${section.path}`,
+        title: section.title,
+        href: sectionHref(current, section.path),
+        category: true,
+        section: section.path,
       })
     }
   }
 
-  if (enableZoom) {
-    select<HTMLCanvasElement, NodeData>(app.canvas).call(
-      zoom<HTMLCanvasElement, NodeData>()
-        .extent([
-          [0, 0],
-          [width, height],
-        ])
-        .scaleExtent([0.25, 4])
-        .on("zoom", ({ transform }) => {
-          currentTransform = transform
-          stage.scale.set(transform.k, transform.k)
-          stage.position.set(transform.x, transform.y)
+  const links: GraphLink[] = []
+  const seen = new Set<string>()
+  const neighbours = new Set<GraphNode>()
+  const currentNode = notes.get(simplifySlug(current))
+  if (currentNode) neighbours.add(currentNode)
 
-          // zoom adjusts opacity of labels too
-          const scale = transform.k * opacityScale
-          let scaleOpacity = Math.max((scale - 1) / 3.75, 0)
-          const activeNodes = nodeRenderData.filter((n) => n.active).flatMap((n) => n.label)
-
-          for (const label of labelsContainer.children) {
-            if (!activeNodes.includes(label)) {
-              label.alpha = scaleOpacity
-            }
-          }
-        }),
-    )
-  }
-
-  let stopAnimation = false
-  function animate(time: number) {
-    if (stopAnimation) return
-    for (const n of nodeRenderData) {
-      const { x, y } = n.simulationData
-      if (!x || !y) continue
-      n.gfx.position.set(x + width / 2, y + height / 2)
-      if (n.label) {
-        n.label.position.set(x + width / 2, y + height / 2)
-      }
-    }
-
-    for (const l of linkRenderData) {
-      const linkData = l.simulationData
-      l.gfx.clear()
-      l.gfx.moveTo(linkData.source.x! + width / 2, linkData.source.y! + height / 2)
-      l.gfx
-        .lineTo(linkData.target.x! + width / 2, linkData.target.y! + height / 2)
-        .stroke({ alpha: l.alpha, width: 1, color: l.color })
-    }
-
-    tweens.forEach((t) => t.update(time))
-    app.renderer.render(stage)
-    requestAnimationFrame(animate)
-  }
-
-  requestAnimationFrame(animate)
-  return () => {
-    stopAnimation = true
-    app.destroy()
-  }
-}
-
-let localGraphCleanups: (() => void)[] = []
-let globalGraphCleanups: (() => void)[] = []
-
-function cleanupLocalGraphs() {
-  for (const cleanup of localGraphCleanups) {
-    cleanup()
-  }
-  localGraphCleanups = []
-}
-
-function cleanupGlobalGraphs() {
-  for (const cleanup of globalGraphCleanups) {
-    cleanup()
-  }
-  globalGraphCleanups = []
-}
-
-document.addEventListener("nav", async (e: CustomEventMap["nav"]) => {
-  const slug = e.detail.url
-  addToVisited(simplifySlug(slug))
-
-  async function renderLocalGraph() {
-    cleanupLocalGraphs()
-    const localGraphContainers = document.getElementsByClassName("graph-container")
-    for (const container of localGraphContainers) {
-      localGraphCleanups.push(await renderGraph(container as HTMLElement, slug))
-    }
-  }
-
-  await renderLocalGraph()
-  const handleThemeChange = () => {
-    void renderLocalGraph()
-  }
-
-  document.addEventListener("themechange", handleThemeChange)
-  window.addCleanup(() => {
-    document.removeEventListener("themechange", handleThemeChange)
-  })
-
-  const containers = [...document.getElementsByClassName("global-graph-outer")] as HTMLElement[]
-  async function renderGlobalGraph() {
-    const slug = getFullSlug(window)
-    for (const container of containers) {
-      container.classList.add("active")
-      const sidebar = container.closest(".sidebar") as HTMLElement
-      if (sidebar) {
-        sidebar.style.zIndex = "1"
-      }
-
-      const graphContainer = container.querySelector(".global-graph-container") as HTMLElement
-      registerEscapeHandler(container, hideGlobalGraph)
-      if (graphContainer) {
-        globalGraphCleanups.push(await renderGraph(graphContainer, slug))
-      }
-    }
-  }
-
-  function hideGlobalGraph() {
-    cleanupGlobalGraphs()
-    for (const container of containers) {
-      container.classList.remove("active")
-      const sidebar = container.closest(".sidebar") as HTMLElement
-      if (sidebar) {
-        sidebar.style.zIndex = ""
-      }
-    }
-  }
-
-  async function shortcutHandler(e: HTMLElementEventMap["keydown"]) {
-    if (e.key === "g" && (e.ctrlKey || e.metaKey) && !e.shiftKey) {
-      e.preventDefault()
-      const anyGlobalGraphOpen = containers.some((container) =>
-        container.classList.contains("active"),
+  for (const [key, page] of Object.entries(index)) {
+    const source = notes.get(simplifySlug(key as FullSlug))
+    if (!source) continue
+    if (overview) links.push({ source, target: categories.get(source.section!)!, kind: "category" })
+    for (const link of page.links ?? []) {
+      const target = notes.get(link)
+      if (
+        !target ||
+        target === source ||
+        (!overview && source !== currentNode && target !== currentNode)
       )
-      anyGlobalGraphOpen ? hideGlobalGraph() : renderGlobalGraph()
+        continue
+      const edge = JSON.stringify([source.id, target.id].sort())
+      if (seen.has(edge)) continue
+      seen.add(edge)
+      links.push({ source, target, kind: "link" })
+      neighbours.add(source)
+      neighbours.add(target)
     }
   }
+  const nodes = overview ? [...categories.values(), ...notes.values()] : [...neighbours]
+  return { nodes, links }
+}
 
-  const containerIcons = document.getElementsByClassName("global-graph-icon")
-  Array.from(containerIcons).forEach((icon) => {
-    icon.addEventListener("click", renderGlobalGraph)
-    window.addCleanup(() => icon.removeEventListener("click", renderGlobalGraph))
+function radius(node: GraphNode) {
+  return node.category ? 8 : node.current ? 7 : 4.5
+}
+
+function renderGraph(
+  container: HTMLElement,
+  data: ReturnType<typeof graphData>,
+  expanded: boolean,
+) {
+  const { nodes, links } = data
+  const width = expanded ? 850 : 360
+  const height = expanded ? 500 : 295
+  const centers = new Map<string, { x: number; y: number }>()
+  const categories = nodes.filter((node) => node.category)
+  categories.forEach((node, i) => {
+    const angle = (2 * Math.PI * i) / categories.length - Math.PI / 2
+    const spread = categories.length > 1 ? 1 : 0
+    centers.set(node.section!, {
+      x: Math.cos(angle) * width * 0.26 * spread,
+      y: Math.sin(angle) * height * 0.25 * spread,
+    })
   })
 
-  document.addEventListener("keydown", shortcutHandler)
-  window.addCleanup(() => {
-    document.removeEventListener("keydown", shortcutHandler)
-    cleanupLocalGraphs()
-    cleanupGlobalGraphs()
-  })
+  const simulation = forceSimulation(nodes)
+    .force(
+      "links",
+      forceLink(links)
+        .distance((edge) => (edge.kind === "category" ? 28 : 54))
+        .strength((edge) => (edge.kind === "category" ? 0.5 : 0.18)),
+    )
+    .force("charge", forceManyBody().strength(-24))
+    .force(
+      "collision",
+      forceCollide<GraphNode>((node) => radius(node) + 5),
+    )
+    .force(
+      "x",
+      forceX<GraphNode>((node) => centers.get(node.section ?? "")?.x ?? 0).strength((node) =>
+        node.category ? 0.6 : 0.16,
+      ),
+    )
+    .force(
+      "y",
+      forceY<GraphNode>((node) => centers.get(node.section ?? "")?.y ?? 0).strength((node) =>
+        node.category ? 0.6 : 0.16,
+      ),
+    )
+    .stop()
+  simulation.tick(95)
+
+  const xBound = Math.max(width / 2, ...nodes.map((node) => Math.abs(node.x!) + 48))
+  const yBound = Math.max(height / 2, ...nodes.map((node) => Math.abs(node.y!) + 30))
+  const svg = select(container)
+    .append("svg")
+    .attr("class", "graph-plot")
+    .attr("viewBox", `${-xBound} ${-yBound} ${2 * xBound} ${2 * yBound}`)
+    .attr("role", "group")
+    .attr("aria-label", "知识图谱节点")
+  const stage = svg.append("g")
+  const lines = stage
+    .append("g")
+    .attr("aria-hidden", "true")
+    .selectAll("line")
+    .data(links)
+    .join("line")
+    .attr("class", (edge) => `graph-edge graph-edge-${edge.kind}`)
+  const points = stage
+    .append("g")
+    .selectAll<SVGAElement, GraphNode>("a")
+    .data(nodes)
+    .join((enter) => enter.append<SVGAElement>("svg:a"))
+    .attr("href", (node) => node.href)
+    .attr("tabindex", 0)
+    .attr("data-router-ignore", "")
+    .attr("class", (node) =>
+      node.category
+        ? "graph-node graph-category"
+        : node.current
+          ? "graph-node graph-current"
+          : "graph-node graph-note",
+    )
+    .attr("aria-label", (node) => node.title)
+    .on("click", (event: MouseEvent, node) => {
+      if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+      event.preventDefault()
+      void window.spaNavigate(new URL(node.href, window.location.href))
+    })
+
+  points.append("title").text((node) => node.title)
+  points
+    .append("circle")
+    .attr("class", "graph-hit-area")
+    .attr("r", (node) => radius(node) + 4)
+  points.append("circle").attr("class", "graph-dot").attr("r", radius)
+  points
+    .append("text")
+    .attr("class", (node) =>
+      node.category || node.current ? "graph-label graph-label-visible" : "graph-label",
+    )
+    .attr("y", (node) => -(radius(node) + 6))
+    .attr("text-anchor", "middle")
+    .attr("aria-hidden", "true")
+    .text((node) => node.title)
+
+  const draw = () => {
+    lines
+      .attr("x1", (edge) => edge.source.x!)
+      .attr("y1", (edge) => edge.source.y!)
+      .attr("x2", (edge) => edge.target.x!)
+      .attr("y2", (edge) => edge.target.y!)
+    points.attr("transform", (node) => `translate(${node.x},${node.y})`)
+  }
+  draw()
+  simulation.on("tick", draw)
+
+  const zoomControl = zoom<SVGSVGElement, unknown>()
+    .scaleExtent([0.45, 4])
+    .on("zoom", (event) => stage.attr("transform", event.transform.toString()))
+  svg.call(zoomControl)
+  points.call(
+    drag<SVGAElement, GraphNode>()
+      .container(stage.node()!)
+      .on("start", (event, node) => {
+        if (!event.active) simulation.alphaTarget(0.25).restart()
+        node.fx = node.x
+        node.fy = node.y
+      })
+      .on("drag", (event, node) => {
+        node.fx = event.x
+        node.fy = event.y
+      })
+      .on("end", (event, node) => {
+        if (!event.active) simulation.alphaTarget(0)
+        node.fx = null
+        node.fy = null
+      }),
+  )
+
+  const controls = select(container).append("div").attr("class", "graph-controls")
+  for (const [label, text, factor] of [
+    ["放大图谱", "+", 1.35],
+    ["缩小图谱", "−", 1 / 1.35],
+    ["重置缩放", "重置", 0],
+  ] as const) {
+    controls
+      .append("button")
+      .attr("type", "button")
+      .attr("aria-label", label)
+      .text(text)
+      .on("click", () => {
+        if (factor) svg.call(zoomControl.scaleBy, factor)
+        else svg.call(zoomControl.transform, zoomIdentity)
+      })
+  }
+  return () => {
+    simulation.stop()
+    svg.on(".zoom", null)
+    points.on(".drag", null)
+    svg.remove()
+    controls.remove()
+  }
+}
+
+document.addEventListener("nav", (event: CustomEventMap["nav"]) => {
+  const current = event.detail.url
+  for (const graph of document.querySelectorAll<HTMLElement>("section.graph")) {
+    const dialog = graph.querySelector<HTMLDialogElement>("dialog")!
+    const open = graph.querySelector<HTMLButtonElement>(".graph-open")!
+    const local = graph.querySelector<HTMLElement>(".graph-container")!
+    const global = dialog.querySelector<HTMLElement>(".global-graph-container")!
+    let active = true
+    let disposeLocal: (() => void) | undefined
+    let disposeGlobal: (() => void) | undefined
+
+    async function draw(container: HTMLElement, overview: boolean, expanded: boolean) {
+      const parent = container.parentElement!
+      const status = parent.querySelector<HTMLElement>(".graph-status")!
+      const fallback = parent.querySelector<HTMLAnchorElement>(".graph-fallback")!
+      status.textContent = "正在加载图谱…"
+      fallback.hidden = false
+      try {
+        const index = (await fetchData) as Record<string, ContentDetails>
+        if (!active || (expanded && !dialog.open)) return
+        const data = graphData(index, current, overview)
+        if (!data.nodes.length) {
+          status.textContent = "暂无可显示的笔记。"
+          return
+        }
+        const dispose = renderGraph(container, data, expanded)
+        status.textContent = !overview && data.links.length === 0 ? "这篇笔记暂时没有互链。" : ""
+        fallback.hidden = true
+        return dispose
+      } catch {
+        if (active) status.textContent = "图谱加载失败。"
+      }
+    }
+
+    const show = async () => {
+      if (dialog.open) return
+      dialog.showModal()
+      disposeGlobal = await draw(global, true, true)
+    }
+    const close = () => {
+      disposeGlobal?.()
+      disposeGlobal = undefined
+    }
+    const shortcut = (event: KeyboardEvent) => {
+      if (event.key.toLowerCase() !== "g" || (!event.ctrlKey && !event.metaKey) || event.shiftKey)
+        return
+      event.preventDefault()
+      if (dialog.open) dialog.close()
+      else void show()
+    }
+    const dismiss = (event: MouseEvent) => {
+      if (event.target === dialog) {
+        const bounds = dialog.getBoundingClientRect()
+        if (
+          event.clientX < bounds.left ||
+          event.clientX > bounds.right ||
+          event.clientY < bounds.top ||
+          event.clientY > bounds.bottom
+        )
+          dialog.close()
+      }
+    }
+    const dismissWithEscape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return
+      event.preventDefault()
+      event.stopPropagation()
+      dialog.close()
+    }
+
+    open.addEventListener("click", show)
+    dialog.addEventListener("close", close)
+    dialog.addEventListener("click", dismiss)
+    dialog.addEventListener("keydown", dismissWithEscape)
+    document.addEventListener("keydown", shortcut)
+    void draw(local, current === "index", false).then((dispose) => {
+      disposeLocal = dispose
+    })
+    window.addCleanup(() => {
+      active = false
+      disposeLocal?.()
+      close()
+      if (dialog.open) dialog.close()
+      open.removeEventListener("click", show)
+      dialog.removeEventListener("close", close)
+      dialog.removeEventListener("click", dismiss)
+      dialog.removeEventListener("keydown", dismissWithEscape)
+      document.removeEventListener("keydown", shortcut)
+    })
+  }
 })
