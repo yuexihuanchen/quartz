@@ -655,16 +655,16 @@ WHERE NOT EXISTS (
 ### **9. 常用 SQL 函数**
 #### **9.1 字符串函数**
 
-|函数|作用|示例|
-|---|---|---|
-|CONCAT|字符串拼接|`CONCAT('A','B')`|
-|LENGTH|字节长度|`LENGTH('abc')`|
-|CHAR_LENGTH|字符数量|`CHAR_LENGTH('abc')`|
-|SUBSTRING|截取字符串|`SUBSTRING('hello',1,2)`|
-|LOWER|转小写|`LOWER('ABC')`|
-|UPPER|转大写|`UPPER('abc')`|
-|TRIM|去除首尾空格|`TRIM(' abc ')`|
-|REPLACE|替换字符串|`REPLACE('abc','a','x')`|
+| 函数          | 作用     | 示例                       |
+| ----------- | ------ | ------------------------ |
+| CONCAT      | 字符串拼接  | `CONCAT('A','B')`        |
+| LENGTH      | 字节长度   | `LENGTH('abc')`          |
+| CHAR_LENGTH | 字符数量   | `CHAR_LENGTH('abc')`     |
+| SUBSTRING   | 截取字符串  | `SUBSTRING('hello',1,2)` |
+| LOWER       | 转小写    | `LOWER('ABC')`           |
+| UPPER       | 转大写    | `UPPER('abc')`           |
+| TRIM        | 去除首尾空格 | `TRIM(' abc ')`          |
+| REPLACE     | 替换字符串  | `REPLACE('abc','a','x')` |
 
 #### **9.2 数值函数**
 
@@ -682,19 +682,19 @@ SELECT MOD(10, 3);         -- 1
 
 #### **9.3 日期函数**
 
-|函数|作用|
-|---|---|
-|NOW()|当前日期和时间|
-|CURDATE()|当前日期|
-|CURTIME()|当前时间|
-|YEAR()|获取年份|
-|MONTH()|获取月份|
-|DAY()|获取日期|
-|DATEDIFF()|两个日期相差的天数|
-|DATE_ADD()|日期增加|
-|DATE_SUB()|日期减少|
-|DATE_FORMAT()|日期格式化|
-|TIMESTAMPDIFF()|计算指定单位的时间差|
+| 函数              | 作用         |
+| --------------- | ---------- |
+| NOW()           | 当前日期和时间    |
+| CURDATE()       | 当前日期       |
+| CURTIME()       | 当前时间       |
+| YEAR()          | 获取年份       |
+| MONTH()         | 获取月份       |
+| DAY()           | 获取日期       |
+| DATEDIFF()      | 两个日期相差的天数  |
+| DATE_ADD()      | 日期增加       |
+| DATE_SUB()      | 日期减少       |
+| DATE_FORMAT()   | 日期格式化      |
+| TIMESTAMPDIFF() | 计算指定单位的时间差 |
 
 示例：
 ```
@@ -998,3 +998,19 @@ CREATE TEMPORARY TABLE temp_users (
 ```
 
 临时表只在当前数据库会话中有效，连接关闭后自动删除。
+
+临时窗口模板
+```
+WITH t AS (
+    SELECT
+        *,
+        RANK() OVER (
+            PARTITION BY 分组字段
+            ORDER BY 排名字段 DESC
+        ) AS ranking
+    FROM 表名
+)
+SELECT *
+FROM t
+WHERE ranking = 1;
+```
