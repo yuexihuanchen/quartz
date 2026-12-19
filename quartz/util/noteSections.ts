@@ -4,6 +4,7 @@ const names = new Map([
   ["cpp", "C++"],
   ["springbootLearning", "Spring Boot"],
   ["aiAgent", "AI Agent"],
+  ["redis", "Redis"],
   ["网安learning", "网络安全"],
 ])
 
