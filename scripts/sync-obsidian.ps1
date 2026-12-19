@@ -233,8 +233,20 @@ try {
     }
     Write-Host "`n[sync] 已同步、构建、提交并推送到 origin/$Branch"
 
-    Write-Host "`n[deploy] npx vercel deploy --prod --yes"
-    npx vercel deploy --prod --yes
+    if (-not $env:HTTPS_PROXY) {
+        $inetSettings = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
+        if ($inetSettings -and $inetSettings.ProxyEnable -eq 1 -and $inetSettings.ProxyServer) {
+            $sysProxy = [string]$inetSettings.ProxyServer
+            if ($sysProxy -notmatch '^https?://') { $sysProxy = "http://$sysProxy" }
+            $env:HTTP_PROXY = $sysProxy
+            $env:HTTPS_PROXY = $sysProxy
+            $env:NODE_USE_ENV_PROXY = '1'
+            Write-Host "[deploy] 已继承 Windows 系统代理: $sysProxy"
+        }
+    }
+
+    Write-Host "`n[deploy] npx --yes vercel deploy --prod --yes"
+    npx --yes vercel deploy --prod --yes
     if ($LASTEXITCODE -ne 0) {
         Write-Warning "Vercel 部署失败（不影响 GitHub 推送）。可手动重试: npx vercel deploy --prod --yes"
     } else {
