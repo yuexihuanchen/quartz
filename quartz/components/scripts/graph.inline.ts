@@ -106,8 +106,8 @@ function renderGraph(
     const angle = (2 * Math.PI * i) / categories.length - Math.PI / 2
     const spread = categories.length > 1 ? 1 : 0
     centers.set(node.section!, {
-      x: Math.cos(angle) * width * 0.26 * spread,
-      y: Math.sin(angle) * height * 0.25 * spread,
+      x: Math.cos(angle) * width * 0.31 * spread,
+      y: Math.sin(angle) * height * 0.3 * spread,
     })
   })
 
@@ -187,7 +187,7 @@ function renderGraph(
     .attr("class", (node) =>
       node.category || node.current ? "graph-label graph-label-visible" : "graph-label",
     )
-    .attr("y", (node) => -(radius(node) + 6))
+    .attr("y", (node) => -(radius(node) + (node.category ? 10 : 6)))
     .attr("text-anchor", "middle")
     .attr("aria-hidden", "true")
     .text((node) => node.title)

@@ -2,9 +2,12 @@ import { FilePath, joinSegments, slugifyFilePath } from "../../util/path"
 import { QuartzEmitterPlugin } from "../types"
 import path from "path"
 import fs from "fs"
+import sharp from "sharp"
 import { glob } from "../../util/glob"
 import { Argv } from "../../util/ctx"
 import { QuartzConfig } from "../../cfg"
+
+const MAX_IMAGE_WIDTH = 1600
 
 const filesToCopy = async (argv: Argv, cfg: QuartzConfig) => {
   // glob all non MD files in content folder and copy it over
@@ -20,6 +23,21 @@ const copyFile = async (argv: Argv, fp: FilePath) => {
   // ensure dir exists
   const dir = path.dirname(dest) as FilePath
   await fs.promises.mkdir(dir, { recursive: true })
+
+  if (path.extname(fp).toLowerCase() === ".png") {
+    try {
+      const srcBuf = await fs.promises.readFile(src)
+      const optimizedBuf = await sharp(srcBuf)
+        .resize({ width: MAX_IMAGE_WIDTH, withoutEnlargement: true })
+        .png({ compressionLevel: 9, palette: true, quality: 85, effort: 8 })
+        .toBuffer()
+      await fs.promises.writeFile(dest, optimizedBuf.length < srcBuf.length ? optimizedBuf : srcBuf)
+      return dest
+    } catch {
+      await fs.promises.copyFile(src, dest)
+      return dest
+    }
+  }
 
   await fs.promises.copyFile(src, dest)
   return dest

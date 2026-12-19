@@ -264,6 +264,9 @@ export function renderPage(
       <Head {...componentData} />
       <body data-slug={slug}>
         <div id="quartz-root" class="page">
+          <a class="skip-link" href="#main-content">
+            跳至正文
+          </a>
           <Body {...componentData}>
             {slug === "index" ? (
               <Header {...componentData}>
@@ -274,7 +277,7 @@ export function renderPage(
             ) : (
               LeftComponent
             )}
-            <div class="center">
+            <div id="main-content" class="center">
               <div class="page-header">
                 {slug !== "index" && (
                   <Header {...componentData}>
